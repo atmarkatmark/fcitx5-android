@@ -30,6 +30,8 @@ FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, keyEvent,
 FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, selectCandidate,
                              bool(int idx))
 
+FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, handleSymTap, bool(bool))
+
 FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, isInputPanelEmpty,
                              bool())
 

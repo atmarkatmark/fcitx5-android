@@ -54,6 +54,7 @@ interface FcitxAPI {
 
     suspend fun select(idx: Int): Boolean
     suspend fun isEmpty(): Boolean
+    suspend fun handleSymTap(backward: Boolean): Boolean
     suspend fun reset()
     suspend fun moveCursor(position: Int)
 

@@ -43,7 +43,12 @@ object FcitxDaemon {
     private val realFcitx by lazy { Fcitx(appContext) }
 
     // don't leak fcitx instance
-    private val fcitxImpl by lazy { object : FcitxAPI by realFcitx {} }
+    private val fcitxImpl by lazy {
+        object : FcitxAPI by realFcitx {
+            override suspend fun handleSymTap(backward: Boolean): Boolean =
+                realFcitx.handleSymTap(backward)
+        }
+    }
 
     private fun mkConnection(name: String) = object : FcitxConnection {
 

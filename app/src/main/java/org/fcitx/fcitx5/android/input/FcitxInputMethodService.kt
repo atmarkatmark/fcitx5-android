@@ -18,9 +18,11 @@ import android.os.SystemClock
 import android.text.InputType
 import android.util.LruCache
 import android.util.Size
+import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
@@ -626,12 +628,11 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
 
     override fun onEvaluateFullscreenMode() = false
 
-    private fun forwardKeyEvent(event: KeyEvent): Boolean {
+    private fun forwardKeyEvent(event: KeyEvent, sym: KeySym? = KeySym.fromKeyEvent(event)): Boolean {
         // reason to use a self increment index rather than timestamp:
         // KeyUp and KeyDown events actually can happen on the same time
         val timestamp = cachedKeyEventIndex++
         cachedKeyEvents.put(timestamp, event)
-        val sym = KeySym.fromKeyEvent(event)
         if (sym != null) {
             val states = KeyStates.fromKeyEvent(event)
             val up = event.action == KeyEvent.ACTION_UP
@@ -644,7 +645,113 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         return false
     }
 
+    private var symDown: KeyEvent? = null
+    private var symInterrupted = false
+    private var editorGeneration = 0L
+    private var preserveStatusIconForSymTab = false
+    private var statusIconHideGeneration = 0L
+
+    private fun isSymKey(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_SYM) return true
+        // Right Alt reaches the IME without triggering Android's Sym picker.
+        return event.keyCode == KeyEvent.KEYCODE_ALT_RIGHT &&
+            (isTitanBackKey(event) ||
+                (isTitanBuiltInKey(event) && event.scanCode == 102)) // physical Home
+    }
+
+    private fun isTitanBackKey(event: KeyEvent): Boolean =
+        isTitanBuiltInKey(event) && event.scanCode == 158 // Linux KEY_BACK
+
+    private fun isTitanBuiltInKey(event: KeyEvent): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            Build.MANUFACTURER.equals("Unihertz", ignoreCase = true) &&
+            Build.DEVICE == "Titan_2" && event.device?.isExternal == false
+
+    private var fnDown: KeyEvent? = null
+    private val fnChordKeys = mutableSetOf<Pair<Int, Int>>()
+
+    private fun forwardFnChord(event: KeyEvent): Boolean {
+        val meta = KeyEvent.normalizeMetaState(event.metaState or KeyEvent.META_CTRL_ON)
+        val chord = KeyEvent(
+            event.downTime, event.eventTime, event.action, event.keyCode, event.repeatCount,
+            meta, event.deviceId, event.scanCode, event.flags, event.source
+        )
+        // Some Android key maps return a control character for Ctrl+letter.
+        val letter = 'a' + (event.keyCode - KeyEvent.KEYCODE_A)
+        val sym = if (event.isShiftPressed xor event.isCapsLockOn) letter.uppercaseChar() else letter
+        return forwardKeyEvent(chord, KeySym(sym.code))
+    }
+
+    private var punctuationModifierDown: KeyEvent? = null
+    private var punctuationEditorGeneration = 0L
+
+    private fun punctuationForModifier(event: KeyEvent): Int? {
+        if (!isTitanBuiltInKey(event)) return null
+
+        // TitanKey.kl identifies the physical Sym (AGUI_SYM) and Fn (FUNC3).
+        return when {
+            event.scanCode == 253 &&
+                (event.keyCode == KeyEvent.KEYCODE_SYM || event.keyCode == KeyEvent.KEYCODE_ALT_RIGHT) ->
+                KeyEvent.KEYCODE_MINUS
+            event.scanCode == 251 &&
+                (event.keyCode == KeyEvent.KEYCODE_CTRL_LEFT || event.keyCode == KeyEvent.KEYCODE_CTRL_RIGHT) ->
+                KeyEvent.KEYCODE_PERIOD
+            else -> null
+        }
+    }
+
+    private fun forwardPunctuationTap(keyCode: Int, metaState: Int, release: KeyEvent) {
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            val punctuation = KeyEvent(
+                release.eventTime, release.eventTime, action, keyCode, 0, metaState,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, ScancodeMapping.keyCodeToScancode(keyCode),
+                KeyEvent.FLAG_SOFT_KEYBOARD, InputDevice.SOURCE_KEYBOARD
+            )
+            forwardKeyEvent(punctuation)
+        }
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val keyIdentity = event.deviceId to keyCode
+        val punctuation = punctuationForModifier(event)
+        if (punctuation == KeyEvent.KEYCODE_PERIOD && event.repeatCount == 0) {
+            fnDown = KeyEvent(event)
+        }
+        if (event.repeatCount != 0 && punctuationModifierDown?.scanCode == event.scanCode &&
+            punctuationModifierDown?.deviceId == event.deviceId
+        ) {
+            return true
+        }
+        // A second key turns the pending tap into a normal modifier chord.
+        punctuationModifierDown?.let { down ->
+            punctuationModifierDown = null
+            if (punctuationEditorGeneration == editorGeneration) forwardKeyEvent(down)
+        }
+        if (punctuation == null && isSymKey(event)) {
+            if (event.repeatCount == 0) {
+                symDown = KeyEvent(event)
+                symInterrupted = event.isCtrlPressed || event.isMetaPressed ||
+                    (event.isShiftPressed && !isTitanBackKey(event))
+            }
+            return true
+        }
+        if (symDown != null) symInterrupted = true
+        val modifier = when (keyCode) {
+            KeyEvent.KEYCODE_SYM -> KeyEvent.META_SYM_ON
+            KeyEvent.KEYCODE_ALT_RIGHT -> KeyEvent.META_ALT_ON
+            else -> KeyEvent.META_CTRL_ON
+        }
+        if (currentInputConnection != null && event.repeatCount == 0 &&
+            punctuation != null &&
+            (event.hasNoModifiers() || event.hasModifiers(modifier) ||
+                (punctuation == KeyEvent.KEYCODE_MINUS &&
+                    (event.hasModifiers(KeyEvent.META_SHIFT_ON) ||
+                        event.hasModifiers(modifier or KeyEvent.META_SHIFT_ON))))
+        ) {
+            punctuationModifierDown = KeyEvent(event)
+            punctuationEditorGeneration = editorGeneration
+            return true
+        }
         // request to show floating CandidatesView when pressing physical keyboard
         if (inputDeviceMgr.evaluateOnKeyDown(event, this)) {
             postFcitxJob {
@@ -652,10 +759,71 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
             }
             forceShowSelf()
         }
+        if (keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z &&
+            (keyIdentity in fnChordKeys || (event.repeatCount == 0 && fnDown?.deviceId == event.deviceId))
+        ) {
+            fnChordKeys.add(keyIdentity)
+            return forwardFnChord(event)
+        }
         return forwardKeyEvent(event) || super.onKeyDown(keyCode, event)
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (punctuationForModifier(event) == KeyEvent.KEYCODE_PERIOD &&
+            fnDown?.deviceId == event.deviceId
+        ) {
+            fnDown = null
+        }
+        if (fnChordKeys.remove(event.deviceId to keyCode)) return forwardFnChord(event)
+        val modifierDown = punctuationModifierDown
+        if (modifierDown != null && modifierDown.keyCode == keyCode &&
+            modifierDown.deviceId == event.deviceId && modifierDown.scanCode == event.scanCode
+        ) {
+            punctuationModifierDown = null
+            if (!event.isCanceled && punctuationEditorGeneration == editorGeneration) {
+                val punctuation = punctuationForModifier(modifierDown)
+                if (punctuation != null &&
+                    event.eventTime - modifierDown.eventTime < ViewConfiguration.getLongPressTimeout()
+                ) {
+                    val meta = if (punctuation == KeyEvent.KEYCODE_MINUS && modifierDown.isShiftPressed) {
+                        KeyEvent.META_SHIFT_ON
+                    } else {
+                        0
+                    }
+                    forwardPunctuationTap(punctuation, meta, event)
+                } else {
+                    forwardKeyEvent(modifierDown)
+                    forwardKeyEvent(event)
+                }
+            }
+            return true
+        }
+        if (punctuationForModifier(event) == null && isSymKey(event)) {
+            val down = symDown
+            symDown = null
+            if (down != null && down.deviceId == event.deviceId && down.scanCode == event.scanCode &&
+                !symInterrupted && !event.isCanceled
+            ) {
+                val generation = editorGeneration
+                val backward = down.isShiftPressed
+                postFcitxJob {
+                    if (generation == editorGeneration && !handleSymTap(backward) &&
+                        !backward && generation == editorGeneration
+                    ) {
+                        preserveStatusIconForSymTab = true
+                        val time = SystemClock.uptimeMillis()
+                        sendDownKeyEvent(time, KeyEvent.KEYCODE_TAB)
+                        sendUpKeyEvent(time, KeyEvent.KEYCODE_TAB)
+                        // Do not let the one-shot suppression affect an
+                        // unrelated focus change if the editor consumes Tab.
+                        decorView.postDelayed({
+                            preserveStatusIconForSymTab = false
+                        }, 500L)
+                    }
+                }
+            }
+            return true
+        }
         return forwardKeyEvent(event) || super.onKeyUp(keyCode, event)
     }
 
@@ -727,6 +895,10 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
+        editorGeneration++
+        fnDown = null
+        fnChordKeys.clear()
+        symDown = null
         // update selection as soon as possible
         // sometimes when restarting input, onUpdateSelection happens before onStartInput, and
         // initialSel{Start,End} is outdated. but it's the client app's responsibility to send
@@ -758,6 +930,10 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
+        // Cancel a delayed hide left by a Sym-generated Tab when focus moved
+        // directly to another editor.
+        statusIconHideGeneration++
+        preserveStatusIconForSymTab = false
         Timber.d("onStartInputView: restarting=$restarting")
         postFcitxJob {
             focus(true)
@@ -1061,11 +1237,24 @@ class FcitxInputMethodService : LifecycleInputMethodService() {
         postFcitxJob {
             focusOutIn()
         }
-        hideStatusIcon()
+        if (preserveStatusIconForSymTab) {
+            preserveStatusIconForSymTab = false
+            val generation = ++statusIconHideGeneration
+            decorView.postDelayed({
+                if (generation == statusIconHideGeneration) hideStatusIcon()
+            }, 250L)
+        } else {
+            statusIconHideGeneration++
+            hideStatusIcon()
+        }
         showingDialog?.dismiss()
     }
 
     override fun onFinishInput() {
+        editorGeneration++
+        fnDown = null
+        fnChordKeys.clear()
+        symDown = null
         Timber.d("onFinishInput")
         postFcitxJob {
             focus(false)

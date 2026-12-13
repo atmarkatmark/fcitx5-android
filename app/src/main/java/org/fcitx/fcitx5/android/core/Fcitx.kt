@@ -104,6 +104,8 @@ class Fcitx(private val context: Context) : FcitxAPI, FcitxLifecycleOwner {
 
     override suspend fun select(idx: Int): Boolean = withFcitxContext { selectCandidate(idx) }
     override suspend fun isEmpty(): Boolean = withFcitxContext { isInputPanelEmpty() }
+    override suspend fun handleSymTap(backward: Boolean): Boolean =
+        withFcitxContext { handleSymTapNative(backward) }
     override suspend fun reset() = withFcitxContext { resetInputContext() }
     override suspend fun moveCursor(position: Int) = withFcitxContext { repositionCursor(position) }
     override suspend fun availableIme() =
@@ -271,6 +273,9 @@ class Fcitx(private val context: Context) : FcitxAPI, FcitxLifecycleOwner {
 
         @JvmStatic
         external fun sendKeySymToFcitx(sym: Int, state: Int, code: Int, up: Boolean, timestamp: Int)
+
+        @JvmStatic
+        external fun handleSymTapNative(backward: Boolean): Boolean
 
         @JvmStatic
         external fun selectCandidate(idx: Int): Boolean

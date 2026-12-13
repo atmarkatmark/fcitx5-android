@@ -119,6 +119,10 @@ public:
         return p_frontend->call<fcitx::IAndroidFrontend::selectCandidate>(idx);
     }
 
+    bool handleSymTap(bool backward) {
+        return p_frontend->call<fcitx::IAndroidFrontend::handleSymTap>(backward);
+    }
+
     bool isInputPanelEmpty() {
         return p_frontend->call<fcitx::IAndroidFrontend::isInputPanelEmpty>();
     }
@@ -798,6 +802,13 @@ JNIEXPORT jboolean JNICALL
 Java_org_fcitx_fcitx5_android_core_Fcitx_selectCandidate(JNIEnv *env, jclass clazz, jint idx) {
     RETURN_VALUE_IF_NOT_RUNNING(false)
     return Fcitx::Instance().select(idx);
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_org_fcitx_fcitx5_android_core_Fcitx_handleSymTapNative(JNIEnv *, jclass, jboolean backward) {
+    RETURN_VALUE_IF_NOT_RUNNING(true)
+    return Fcitx::Instance().handleSymTap(backward);
 }
 
 extern "C"

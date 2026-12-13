@@ -392,6 +392,35 @@ void AndroidFrontend::releaseInputContext(const int uid) {
     icCache_.release(uid);
 }
 
+bool AndroidFrontend::handleSymTap(bool backward) {
+    if (!activeIC_ || !activeIC_->hasFocus()) {
+        return true;
+    }
+    auto &panel = activeIC_->inputPanel();
+    if (panel.clientPreedit().empty() && panel.preedit().empty()) {
+        return false;
+    }
+    auto candidates = panel.candidateList();
+    if (!candidates || candidates->size() == 0) {
+        return true;
+    }
+    if (auto *cursor = candidates->toCursorMovable()) {
+        if (backward) {
+            cursor->prevCandidate();
+        } else {
+            cursor->nextCandidate();
+        }
+        activeIC_->updateUserInterface(UserInterfaceComponent::InputPanel);
+    } else {
+        const Key key(backward ? FcitxKey_Up : FcitxKey_Tab);
+        KeyEvent event(activeIC_, key, false);
+        activeIC_->keyEvent(event);
+        KeyEvent release(activeIC_, key, true);
+        activeIC_->keyEvent(release);
+    }
+    return true;
+}
+
 bool AndroidFrontend::selectCandidate(int idx) {
     if (!activeIC_) return false;
     if (pagingMode_) {
